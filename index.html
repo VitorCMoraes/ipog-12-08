@@ -53,6 +53,10 @@
       .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
       .paid { color: #15803d; }
       .late { color: #dc2626; }
+      .data-note { color: #94a3b8; font-size: 12px; margin: 0; }
+      .status-list { list-style: none; padding: 0; margin: 20px 24px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+      .status-list li { display: flex; justify-content: space-between; color: #475569; font-size: 13px; }
+      .status-list strong { color: #172033; }
       @media (max-width: 920px) { .metric-grid { grid-template-columns: repeat(2, 1fr); } .content-grid { grid-template-columns: 1fr; } }
       @media (max-width: 560px) { .dashboard { padding: 30px 18px 40px; } header { flex-direction: column; margin-bottom: 24px; gap: 14px; } .metric-grid { grid-template-columns: 1fr; gap: 12px; } .content-grid { gap: 16px; } .chart-card { padding: 20px 16px 12px; } .chart-area { height: 235px; } .clients-heading { padding: 0 18px; } th, td { padding-left: 18px; padding-right: 18px; } th:last-child, td:last-child { display: none; } }
     </style>
@@ -104,5 +108,55 @@
         </article>
       </section>
     </main>
+    <script>
+      const DASHBOARD_URL = 'https://uqrsoufjxjalhmigqrea.supabase.co/functions/v1/asaas-dashboard';
+      const CACHE_KEY = 'orbe-asaas-dashboard-v1';
+      const CACHE_TTL = 30 * 60 * 1000;
+      const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 });
+      const statusLabel = { RECEIVED: 'Recebido', CONFIRMED: 'Confirmado', PENDING: 'Pendente', OVERDUE: 'Vencido', AWAITING_PAYMENT: 'Aguardando' };
+      const escapeHtml = (value) => String(value).replace(/[&<>'\"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '\"': '&quot;' })[char]);
+      const metricCard = (label, value, detail, detailClass = 'muted') => `<article class="card metric"><p class="metric-label">${label}</p><p class="metric-value">${value}</p><p class="metric-detail ${detailClass}">${detail}</p></article>`;
+      function renderChart(chart) {
+        const values = chart.map((item) => item.value), max = Math.max(...values, 1);
+        const x = (index) => 64 + index * (590 / Math.max(chart.length - 1, 1));
+        const y = (value) => 205 - (value / max) * 160;
+        const points = chart.map((item, index) => `${x(index)} ${y(item.value)}`);
+        const grid = [45, 98, 151, 204].map((line) => `<line class="gridline" x1="64" x2="654" y1="${line}" y2="${line}"/>`).join('');
+        const labels = chart.map((item, index) => `<text class="axis-label" x="${x(index)}" y="252" text-anchor="middle">${escapeHtml(item.label)}</text>`).join('');
+        const dots = chart.map((item, index) => `<circle class="${index === chart.length - 1 ? 'latest-dot' : 'dot'}" cx="${x(index)}" cy="${y(item.value)}" r="${index === chart.length - 1 ? 6 : 4.5}"/>`).join('');
+        document.querySelector('.chart-area').innerHTML = `<svg viewBox="0 0 670 274" role="img" aria-label="Gráfico de faturamento dos últimos seis meses"><defs><linearGradient id="areaGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#4668e8" stop-opacity=".18"/><stop offset="100%" stop-color="#4668e8" stop-opacity="0"/></linearGradient></defs>${grid}<path class="line-shadow" d="M${points.join(' L')} L654 221 L64 221 Z"/><path class="revenue-line" d="M${points.join(' L')}"/>${dots}${labels}<text x="654" y="27" text-anchor="end" fill="#4668e8" font-size="12" font-weight="650">${money.format(values.at(-1) || 0)}</text></svg>`;
+      }
+      function render(data, cached) {
+        const { metrics, clients, chart, paymentsByStatus, syncedAt } = data;
+        document.querySelector('.period').textContent = cached ? 'Dados em cache (até 30 min)' : `Atualizado ${new Date(syncedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+        document.querySelector('.metric-grid').innerHTML = [
+          metricCard('Faturamento do mês', money.format(metrics.revenue), 'Cobranças recebidas no mês'),
+          metricCard('Recebido', money.format(metrics.received), 'Total de cobranças confirmadas'),
+          metricCard('Pendente', money.format(metrics.pending), 'Aguardando pagamento'),
+          metricCard('Vencido', money.format(metrics.overdue), `${metrics.delinquencyRate}% de inadimplência`, 'late'),
+          metricCard('Projeção recorrente', money.format(metrics.projection), 'Assinaturas ativas'),
+          metricCard('Clientes sincronizados', metrics.activeCustomers, 'Base do Asaas Sandbox'),
+          metricCard('Assinaturas ativas', metrics.activeSubscriptions, 'Recorrências em vigor')
+        ].join('');
+        document.querySelector('.chart-card h2').textContent = 'Histórico de faturamento';
+        document.querySelector('.chart-subtitle').textContent = 'Evolução mensal da receita recebida';
+        document.querySelector('tbody').innerHTML = clients.map((client) => { const late = client.status === 'OVERDUE'; return `<tr><td class="customer">${escapeHtml(client.name)}</td><td class="price">${money.format(client.value)}</td><td><span class="status ${late ? 'late' : 'paid'}">${escapeHtml(statusLabel[client.status] || client.status)}</span></td></tr>`; }).join('');
+        document.querySelector('.clients-heading p').textContent = 'Resumo de cobranças sincronizadas';
+        let statusList = document.querySelector('#payment-statuses');
+        if (!statusList) { statusList = document.createElement('ul'); statusList.id = 'payment-statuses'; statusList.className = 'status-list'; document.querySelector('.clients-card').append(statusList); }
+        statusList.innerHTML = paymentsByStatus.map(([status, total]) => `<li><span>${escapeHtml(statusLabel[status] || status)}</span><strong>${total}</strong></li>`).join('');
+        renderChart(chart);
+      }
+      async function loadDashboard() {
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+        if (cached && Date.now() - cached.savedAt < CACHE_TTL) return render(cached.data, true);
+        const response = await fetch(DASHBOARD_URL);
+        if (!response.ok) throw new Error('Falha ao carregar o dashboard');
+        const data = await response.json();
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data }));
+        render(data, false);
+      }
+      loadDashboard().catch(() => { document.querySelector('.period').textContent = 'Não foi possível atualizar os dados'; });
+    </script>
   </body>
 </html>
